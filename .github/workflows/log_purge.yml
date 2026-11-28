@@ -73,7 +73,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-log-purge
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/elasticsearch ES_BASE_URL | ES_BASE_URL ;
@@ -340,7 +340,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-log-purge
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/elasticsearch ES_BASE_URL | ES_BASE_URL ;
@@ -617,7 +617,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-log-purge
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/elasticsearch ES_BASE_URL | ES_BASE_URL ;

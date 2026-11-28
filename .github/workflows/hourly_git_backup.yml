@@ -34,7 +34,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-git-backup
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/backup B2_APP_KEY | B2_APPLICATION_KEY ;

@@ -59,7 +59,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-paperless-backup-check
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/paperless-backup B2_ACCOUNT_ID | B2_ACCOUNT_ID ;

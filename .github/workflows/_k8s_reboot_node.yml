@@ -68,7 +68,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-k8s-reboot
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/proxmox PVE2_SECRET | PVE2_SECRET ;
