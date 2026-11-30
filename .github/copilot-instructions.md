@@ -323,7 +323,11 @@ and writes the kubeconfig, read from Vault (`kv/ci/kubernetes`). The job needs
    and add an ExternalSecret under gh_hdc `kubernetes/external-secrets/secrets/<namespace>/`;
    the External Secrets Operator keeps the Secret in sync (this repo no longer pushes Secrets)
 2. Workflow secrets: store them in Vault under `kv/ci/<group>` and read them with
-   `hashicorp/vault-action` through GitHub OIDC (role defined in gh_hdc `vault/github-roles/`)
+   `hashicorp/vault-action` through GitHub OIDC. Each workflow logs in with a narrow
+   `public-jobs-<purpose>` role from gh_hdc `vault/github-roles/`: the role names the
+   workflow files allowed to use it and grants one `ci-<group>` policy per secret group
+   they read. A new workflow, or one that starts reading another group, needs that role
+   (or a new one) changed in gh_hdc, and merged, before it can read its secrets
 3. Never commit plaintext secrets to Git
 
 ## Troubleshooting

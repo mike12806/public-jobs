@@ -74,7 +74,7 @@ jobs:
           url: https://vault.mfaherty.net
           method: jwt
           path: github-actions
-          role: public-jobs
+          role: public-jobs-etcd-backup-check
           jwtGithubAudience: https://vault.mfaherty.net
           secrets: |
             kv/data/ci/etcd-backup ACCESS_KEY_ID | AWS_ACCESS_KEY_ID ;
