@@ -1,0 +1,189 @@
+name: Pi-hole LXCs
+# Runs gh_hdc's ansible/playbooks/playbook_pihole_lxc.yaml against the LXC
+# Pi-holes (gh_hdc ansible/inventory/pihole_lxc_hosts: dns11 on pve6, dns12 on
+# pve2): host DNS (systemd-resolved's stub off, non-self resolvers), Docker
+# and the Pi-hole compose project. Pi-hole's own settings are the "Pi-hole
+# config" workflow's.
+#
+#   - Nightly: dry run (--check). Emails a report if a container differs
+#     from gh_hdc (changed=N in the recap) or the run fails.
+#   - Manual: dry run unless "apply" is ticked. One container at a time
+#     (the playbook is serial: 1), each checked to answer DNS before the next.
+#
+# Seeding a new container's /etc-pihole (pihole_seed) is done from a
+# workstation, not here: see the playbook header.
+on:
+  schedule:
+    - cron: "47 8 * * *"  # 04:47 EDT
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Apply changes (unticked = dry run with --check)'
+        type: boolean
+        default: false
+      limit:
+        description: 'Only these containers, comma separated (blank for both), e.g. dns12'
+        type: string
+        default: ''
+      gh_hdc_ref:
+        description: 'gh_hdc branch/ref to run the playbook from'
+        type: string
+        default: main
+
+concurrency:
+  group: pihole-lxc
+  cancel-in-progress: false
+
+permissions:
+  id-token: write  # log in to Vault through GitHub OIDC
+  contents: read
+
+jobs:
+  pihole-lxc:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Prefer IPv4 over IPv6
+        run: |
+          # Force IPv4 preference to avoid Tailscale IPv6 connectivity issues
+          echo 'precedence ::ffff:0:0/96 100' | sudo tee -a /etc/gai.conf
+
+      # Same version as the ARC runner image. Installed before Tailscale, so pip
+      # doesn't depend on tailnet DNS and third-party code runs off the tailnet.
+      - name: Install Ansible
+        env:
+          ANSIBLE_VERSION: 15.0.0
+          PIPX_HOME: ${{ runner.temp }}/pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx/bin
+        run: |
+          pipx install --include-deps "ansible==${ANSIBLE_VERSION}"
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c  # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          hostname: github-runner-pihole-lxc
+          version: latest
+
+      # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
+      # the role below (gh_hdc vault/), so they're no longer GitHub secrets.
+      - name: Read secrets from Vault
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
+        with:
+          url: https://vault.mfaherty.net
+          method: jwt
+          path: github-actions
+          role: public-jobs-hosts
+          jwtGithubAudience: https://vault.mfaherty.net
+          secrets: |
+            kv/data/ci/github GH_HDC_PAT | GH_HDC_PAT ;
+            kv/data/ci/smtp EMAIL_FROM | EMAIL_FROM ;
+            kv/data/ci/smtp EMAIL_TO | EMAIL_TO ;
+            kv/data/ci/smtp SMTP_PASSWORD | SMTP_PASSWORD ;
+            kv/data/ci/smtp SMTP_PORT | SMTP_PORT ;
+            kv/data/ci/smtp SMTP_SERVER | SMTP_SERVER ;
+            kv/data/ci/smtp SMTP_USERNAME | SMTP_USERNAME ;
+            kv/data/ci/ssh ANSIBLE_SSH_PASSWORD_1 | ANSIBLE_SSH_PASSWORD_1 ;
+            kv/data/ci/ssh MIKEYSSHKEYLINODE | MIKEYSSHKEYLINODE
+
+      - name: Checkout gh_hdc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: mike12806/gh_hdc
+          ref: ${{ inputs.gh_hdc_ref || 'main' }}
+          token: ${{ env.GH_HDC_PAT }}
+          path: gh_hdc
+
+      - name: Write SSH Private Key to File
+        env:
+          SSH_KEY: ${{ env.MIKEYSSHKEYLINODE }}
+        run: |
+          printf '%s\n' "$SSH_KEY" | sed 's/\\n/\n/g' > /tmp/mike_ssh_key
+          chmod 600 /tmp/mike_ssh_key
+
+      - name: Run Ansible Playbook
+        id: playbook
+        working-directory: gh_hdc/ansible
+        env:
+          ANSIBLE_SSH_PASS: ${{ env.ANSIBLE_SSH_PASSWORD_1 }}
+          ANSIBLE_PYTHON_INTERPRETER: /usr/bin/python3
+          ANSIBLE_GATHERING: smart
+          ANSIBLE_TIMEOUT: 30
+          ANSIBLE_STDOUT_CALLBACK: ansible.builtin.default
+          ANSIBLE_CALLBACK_RESULT_FORMAT: yaml
+          ANSIBLE_HOST_KEY_CHECKING: false
+          APPLY: ${{ github.event_name == 'workflow_dispatch' && inputs.apply }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          set -o pipefail
+          mode=(--check)
+          if [ "$APPLY" = "true" ]; then
+            mode=()
+            echo "::notice::Applying changes."
+          else
+            echo "::notice::Dry run (--check). Re-run with 'apply' ticked to make changes."
+          fi
+          ansible-playbook playbooks/playbook_pihole_lxc.yaml \
+            -i inventory/pihole_lxc_hosts \
+            ${LIMIT:+--limit "$LIMIT"} \
+            -u root \
+            --private-key=/tmp/mike_ssh_key \
+            "${mode[@]}" \
+            --extra-vars "ansible_ssh_pass=${ANSIBLE_SSH_PASS} ansible_ssh_common_args='-o StrictHostKeyChecking=no'" \
+            | tee "$RUNNER_TEMP/pihole_lxc.log"
+
+      # In a dry run, any changed=N > 0 in the recap is drift from gh_hdc.
+      - name: Check for drift
+        id: drift
+        if: always() && steps.playbook.outcome != 'skipped'
+        env:
+          APPLY: ${{ github.event_name == 'workflow_dispatch' && inputs.apply }}
+          OUTCOME: ${{ steps.playbook.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          log="$RUNNER_TEMP/pihole_lxc.log"
+          report="$RUNNER_TEMP/pihole_lxc_report.txt"
+          drifted=$(sed -n '/^PLAY RECAP/,$p' "$log" | grep -oE '^dns[0-9]+ .*changed=[1-9][0-9]*' | awk '{print $1}' | tr '\n' ' ')
+          if [ "$OUTCOME" = "failure" ]; then
+            {
+              echo "The Pi-hole LXC playbook run failed. Nothing was changed by a dry run."
+              echo "Run: $RUN_URL"
+              echo
+              tail -n 80 "$log"
+            } > "$report"
+            echo "subject=❌ Pi-hole LXC playbook failed" >> "$GITHUB_OUTPUT"
+          elif [ "$APPLY" != "true" ] && [ -n "$drifted" ]; then
+            {
+              echo "These Pi-hole LXCs differ from gh_hdc: $drifted"
+              echo "Apply with the 'Pi-hole LXCs' workflow (tick apply), or update gh_hdc if the change on the container is wanted."
+              echo "Run: $RUN_URL"
+              echo
+              grep -E '^(TASK|changed:)' "$log" | grep -B1 '^changed:'
+              echo
+              sed -n '/^PLAY RECAP/,$p' "$log"
+            } > "$report"
+            echo "subject=⚠️ Pi-hole LXC drift: $drifted" >> "$GITHUB_OUTPUT"
+            echo "::warning::Config drift on: $drifted"
+          fi
+
+      - name: Email the report
+        if: always() && github.event_name == 'schedule' && steps.drift.outputs.subject != ''
+        uses: dawidd6/action-send-mail@27bf7a883db6de205849f760badd38a1a3ce0dd0  # v24
+        with:
+          server_address: ${{ env.SMTP_SERVER }}
+          server_port: ${{ env.SMTP_PORT }}
+          username: ${{ env.SMTP_USERNAME }}
+          password: ${{ env.SMTP_PASSWORD }}
+          subject: ${{ steps.drift.outputs.subject }}
+          body: file://${{ runner.temp }}/pihole_lxc_report.txt
+          to: ${{ env.EMAIL_TO }}
+          from: ${{ env.EMAIL_FROM }}
+
+      - name: Cleanup Temporary Files
+        if: always()
+        run: |
+          rm -f /tmp/mike_ssh_key "$RUNNER_TEMP/pihole_lxc.log" "$RUNNER_TEMP/pihole_lxc_report.txt"
