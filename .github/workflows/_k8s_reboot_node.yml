@@ -59,6 +59,7 @@ jobs:
           ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           hostname: github-runner-k8s-reboot-${{ inputs.node }}
+          vault-role: public-jobs-k8s-reboot
 
       # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
       # the role below (gh_hdc vault/), so they're no longer GitHub secrets.

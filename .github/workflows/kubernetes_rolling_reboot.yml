@@ -98,6 +98,7 @@ jobs:
           ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           hostname: github-runner-k8s-reboot-plan
+          vault-role: public-jobs-k8s-reboot
 
       # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
       # the role below (gh_hdc vault/), so they're no longer GitHub secrets.
@@ -227,6 +228,7 @@ jobs:
           ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           hostname: github-runner-k8s-reboot-report
+          vault-role: public-jobs-k8s-reboot
 
       # Only worth doing when every node actually came back. After a failure
       # the cluster is not something to wait an hour on -- it is something to
@@ -285,6 +287,7 @@ jobs:
           ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           hostname: github-runner-k8s-reboot-uncordon
+          vault-role: public-jobs-k8s-reboot
 
       # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
       # the role below (gh_hdc vault/), so they're no longer GitHub secrets.

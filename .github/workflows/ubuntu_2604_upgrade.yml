@@ -241,6 +241,7 @@ jobs:
           ts-oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           ts-oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           hostname: github-runner-ubuntu-2604-${{ strategy.job-index }}
+          vault-role: public-jobs-ubuntu-upgrade
 
       - name: Connect to Tailscale
         if: ${{ !startsWith(inputs.group, 'k8s') }}
