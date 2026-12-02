@@ -17,9 +17,12 @@ inputs:
     required: false
     default: ""
   vault-role:
-    description: Vault GitHub-OIDC role (gh_hdc vault/) used to read the kubeconfig.
+    description: >-
+      Vault GitHub-OIDC role (gh_hdc vault/) used to read the kubeconfig: the
+      calling workflow's own public-jobs-* role, which needs the ci-kubernetes
+      policy. No default, since the catch-all public-jobs role is gone.
     required: false
-    default: public-jobs
+    default: ""
   hostname:
     description: >-
       Tailscale hostname for this runner. Distinct per job so a node left in
@@ -30,6 +33,13 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Check inputs
+      if: inputs.kubeconfig == '' && inputs.vault-role == ''
+      shell: bash
+      run: |
+        echo "::error::k8s-access needs vault-role (the workflow's public-jobs-* role with ci-kubernetes) or kubeconfig"
+        exit 1
+
     - name: Connect to Tailscale
       uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
       with:
