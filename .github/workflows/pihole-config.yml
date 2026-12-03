@@ -1,7 +1,7 @@
 name: Pi-hole config
 
 # Runs gh_hdc's ansible/playbooks/playbook_pihole.yaml: makes every Pi-hole
-# (gh_hdc ansible/inventory/pihole_api.yaml: dns7-dns10, k8s-dns, k8s-dns2)
+# (gh_hdc ansible/inventory/pihole_api.yaml: dns7-dns13)
 # match gh_hdc's ansible/playbooks/vars/pihole/, plus a local DNS record for
 # every tailnet device. Every 15 minutes, so anything changed in a Pi-hole's
 # UI is put back, and a change merged to gh_hdc lands within 15 minutes.
@@ -106,7 +106,7 @@ jobs:
             kv/data/kubernetes/pihole-proxy/pihole-exporter dns10 | PIHOLE_PASSWORD_DNS10 ;
             kv/data/kubernetes/pihole-proxy/pihole-exporter dns11 | PIHOLE_PASSWORD_DNS11 ;
             kv/data/kubernetes/pihole-proxy/pihole-exporter dns12 | PIHOLE_PASSWORD_DNS12 ;
-            kv/data/kubernetes/pihole-proxy/pihole-exporter dns11 | PIHOLE_PASSWORD_DNS13
+            kv/data/kubernetes/pihole-proxy/pihole-exporter dns13 | PIHOLE_PASSWORD_DNS13
 
       - name: Checkout gh_hdc
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
