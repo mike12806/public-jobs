@@ -105,7 +105,8 @@ jobs:
             kv/data/kubernetes/pihole-proxy/pihole-exporter dns9 | PIHOLE_PASSWORD_DNS9 ;
             kv/data/kubernetes/pihole-proxy/pihole-exporter dns10 | PIHOLE_PASSWORD_DNS10 ;
             kv/data/kubernetes/pihole-proxy/pihole-exporter dns11 | PIHOLE_PASSWORD_DNS11 ;
-            kv/data/kubernetes/pihole-proxy/pihole-exporter dns12 | PIHOLE_PASSWORD_DNS12
+            kv/data/kubernetes/pihole-proxy/pihole-exporter dns12 | PIHOLE_PASSWORD_DNS12 ;
+            kv/data/kubernetes/pihole-proxy/pihole-exporter dns11 | PIHOLE_PASSWORD_DNS13
 
       - name: Checkout gh_hdc
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
