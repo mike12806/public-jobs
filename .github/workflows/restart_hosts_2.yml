@@ -81,7 +81,7 @@ jobs:
       - name: Run Ansible Playbook
         working-directory: gh_hdc/ansible  # Adjust path as needed
         env:
-          ANSIBLE_VERSION: 15.0.0
+          ANSIBLE_VERSION: 15.1.0
           ANSIBLE_SSH_PASS: ${{ env.ANSIBLE_SSH_PASSWORD_1 }}
           ANSIBLE_PYTHON_INTERPRETER: /usr/bin/python3
           ANSIBLE_GATHERING: smart

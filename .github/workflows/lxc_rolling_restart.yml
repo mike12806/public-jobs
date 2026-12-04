@@ -132,7 +132,7 @@ jobs:
         id: playbook
         working-directory: gh_hdc/ansible
         env:
-          ANSIBLE_VERSION: 15.0.0
+          ANSIBLE_VERSION: 15.1.0
           ANSIBLE_SSH_PASS: ${{ env.ANSIBLE_SSH_PASSWORD_1 }}
           ANSIBLE_PRIVATE_KEY_FILE: /tmp/mike_ssh_key
           ANSIBLE_PYTHON_INTERPRETER: /usr/bin/python3
