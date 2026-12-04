@@ -37,7 +37,7 @@ jobs:
       # they all agree.
       - name: Install the pinned Ansible
         env:
-          ANSIBLE_VERSION: 15.0.0
+          ANSIBLE_VERSION: 15.1.0
           PIPX_HOME: ${{ runner.temp }}/pipx
           PIPX_BIN_DIR: ${{ runner.temp }}/pipx/bin
         run: |
