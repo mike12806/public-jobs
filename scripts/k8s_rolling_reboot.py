@@ -205,10 +205,12 @@ CNPG_LABEL = "cnpg.io/cluster"
 # for up to ~4h on termination (preStop + a 14700s grace period), so a rollout
 # doesn't cut backups. A drain here can't wait that long: the force pass would
 # time out and abort the run. Its pods get the eviction pass to finish, then
-# their remaining grace is cut short -- the node is about to reboot anyway.
+# nginx is stopped outright -- the node is about to reboot anyway.
 PBS_GATEWAY_NAMESPACE = "kube-system"
 PBS_GATEWAY_LABEL = "gateway.networking.k8s.io/gateway-name=pbs-gateway"
-PBS_GATEWAY_GRACE = 10
+PBS_GATEWAY_CONTAINER = "nginx"
+PBS_GATEWAY_PID_FILE = "/var/run/nginx/nginx.pid"   # fixed by NGF's nginx.conf
+PBS_GATEWAY_STOP_WAIT = 60   # for the pod to go once nginx is stopped
 # kube-vip labels the node announcing the PBS gateway's VIP (192.168.1.5).
 # Rebooting that node moves the VIP and resets every backup stream through it.
 PBS_VIP_LABEL = "service-provided.kube-vip.io/pbs-gateway-nginx-gateway.kube-system"
@@ -1505,16 +1507,8 @@ def drain_node(node: str) -> None:
                 f"{CNPG_DRAIN_TIMEOUT // 60}m ({', '.join(cnpg_pods_on(node)) or 'gone now'}); "
                 f"not deleting them ({str(exc)[:120]})")
 
-    pbs = pbs_gateway_pods_on(node)
-    if pbs:
-        # Already terminating from the eviction pass; a delete with a shorter
-        # grace period shortens it. Any backup still streaming through these
-        # pods fails, as it would if the node rebooted under it.
-        log(f"      PBS gateway still draining ({', '.join(pbs)}): cutting its "
-            f"grace to {PBS_GATEWAY_GRACE}s")
-        kubectl("delete", "pods", "-n", PBS_GATEWAY_NAMESPACE,
-                "-l", PBS_GATEWAY_LABEL, "--field-selector", f"spec.nodeName={node}",
-                f"--grace-period={PBS_GATEWAY_GRACE}", "--wait=false", check=False)
+    if pbs_gateway_pods_on(node):
+        stop_pbs_gateway(node)
 
     log("      forcing: deleting the pods eviction will not release "
         "(never CloudNativePG)")
@@ -1522,6 +1516,39 @@ def drain_node(node: str) -> None:
             f"--pod-selector=!{RUNNER_LABEL},!{CNPG_LABEL}",
             f"--timeout={DRAIN_FORCE_TIMEOUT}s",
             timeout=DRAIN_FORCE_TIMEOUT + 60, retries=1)
+
+
+def stop_pbs_gateway(node: str) -> None:
+    """Stop the PBS gateway pods on `node` that are still draining backups.
+
+    They are already terminating from the eviction pass, held there by their
+    preStop hook, which waits for nginx to finish every in-flight stream.
+    Re-deleting with a shorter grace period does not cut that short: kubelet
+    lets a running preStop hook run out its original grace (k8node18 held the
+    force pass for its full 5m on 2026-12-07). TERM is nginx's fast shutdown;
+    once nginx exits the hook ends and the container with it. Any backup still
+    streaming through fails, as it would if the node rebooted under it.
+    """
+    pods = pbs_gateway_pods_on(node)
+    log(f"      PBS gateway still draining ({', '.join(pods)}): stopping nginx")
+    for pod in pods:
+        kubectl("exec", "-n", PBS_GATEWAY_NAMESPACE, pod, "-c", PBS_GATEWAY_CONTAINER,
+                "--", "/bin/bash", "-c",
+                f'kill -TERM "$(cat {PBS_GATEWAY_PID_FILE})"',
+                timeout=30, retries=1, check=False)
+
+    deadline = time.time() + PBS_GATEWAY_STOP_WAIT
+    while (pods := pbs_gateway_pods_on(node)) and time.time() < deadline:
+        time.sleep(5)
+    if not pods:
+        return
+    # nginx would not stop (exec refused, no pid file). Remove the pods from
+    # the API so the force pass is not held up; their containers keep running
+    # until the reboot, with no Service endpoint left pointing at them.
+    log(f"      PBS gateway still here after {PBS_GATEWAY_STOP_WAIT}s "
+        f"({', '.join(pods)}): force-deleting")
+    kubectl("delete", "pods", "-n", PBS_GATEWAY_NAMESPACE, *pods,
+            "--grace-period=0", "--force", "--wait=false", check=False)
 
 
 def pbs_gateway_pods_on(node: str) -> list[str]:
