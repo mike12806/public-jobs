@@ -67,7 +67,33 @@ jobs:
 
       # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
       # the role below (gh_hdc vault/), so they're no longer GitHub secrets.
+      # The tailnet path to Vault can still be settling right after
+      # "tailscale up" (a read ECONNRESET failed one run), so a failed read is
+      # retried once after a pause instead of failing the job.
       - name: Read secrets from Vault
+        id: vault
+        continue-on-error: true
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
+        with:
+          url: https://vault.mfaherty.net
+          method: jwt
+          path: github-actions
+          role: public-jobs-log-purge
+          jwtGithubAudience: https://vault.mfaherty.net
+          secrets: |
+            kv/data/ci/elasticsearch ES_BASE_URL | ES_BASE_URL ;
+            kv/data/ci/elasticsearch ES_PASSWORD | ES_PASSWORD ;
+            kv/data/ci/elasticsearch ES_USER | ES_USER ;
+            kv/data/ci/github GH_HDC_PAT | GH_HDC_PAT
+
+      - name: Wait before retrying Vault
+        if: steps.vault.outcome == 'failure'
+        run: |
+          echo "::warning::First Vault read failed; retrying in 20s"
+          sleep 20
+
+      - name: Read secrets from Vault (retry)
+        if: steps.vault.outcome == 'failure'
         uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
         with:
           url: https://vault.mfaherty.net
@@ -334,7 +360,33 @@ jobs:
 
       # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
       # the role below (gh_hdc vault/), so they're no longer GitHub secrets.
+      # The tailnet path to Vault can still be settling right after
+      # "tailscale up" (a read ECONNRESET failed one run), so a failed read is
+      # retried once after a pause instead of failing the job.
       - name: Read secrets from Vault
+        id: vault
+        continue-on-error: true
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
+        with:
+          url: https://vault.mfaherty.net
+          method: jwt
+          path: github-actions
+          role: public-jobs-log-purge
+          jwtGithubAudience: https://vault.mfaherty.net
+          secrets: |
+            kv/data/ci/elasticsearch ES_BASE_URL | ES_BASE_URL ;
+            kv/data/ci/elasticsearch ES_PASSWORD | ES_PASSWORD ;
+            kv/data/ci/elasticsearch ES_USER | ES_USER ;
+            kv/data/ci/github GH_HDC_PAT | GH_HDC_PAT
+
+      - name: Wait before retrying Vault
+        if: steps.vault.outcome == 'failure'
+        run: |
+          echo "::warning::First Vault read failed; retrying in 20s"
+          sleep 20
+
+      - name: Read secrets from Vault (retry)
+        if: steps.vault.outcome == 'failure'
         uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
         with:
           url: https://vault.mfaherty.net
@@ -611,7 +663,33 @@ jobs:
 
       # Secrets come from Vault (kv/ci/*), logged in through GitHub OIDC with
       # the role below (gh_hdc vault/), so they're no longer GitHub secrets.
+      # The tailnet path to Vault can still be settling right after
+      # "tailscale up" (a read ECONNRESET failed one run), so a failed read is
+      # retried once after a pause instead of failing the job.
       - name: Read secrets from Vault
+        id: vault
+        continue-on-error: true
+        uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
+        with:
+          url: https://vault.mfaherty.net
+          method: jwt
+          path: github-actions
+          role: public-jobs-log-purge
+          jwtGithubAudience: https://vault.mfaherty.net
+          secrets: |
+            kv/data/ci/elasticsearch ES_BASE_URL | ES_BASE_URL ;
+            kv/data/ci/elasticsearch ES_PASSWORD | ES_PASSWORD ;
+            kv/data/ci/elasticsearch ES_USER | ES_USER ;
+            kv/data/ci/github GH_HDC_PAT | GH_HDC_PAT
+
+      - name: Wait before retrying Vault
+        if: steps.vault.outcome == 'failure'
+        run: |
+          echo "::warning::First Vault read failed; retrying in 20s"
+          sleep 20
+
+      - name: Read secrets from Vault (retry)
+        if: steps.vault.outcome == 'failure'
         uses: hashicorp/vault-action@892a26828f195e65540a40b4768ae4571f51ebfc  # v4.0.0
         with:
           url: https://vault.mfaherty.net
