@@ -23,6 +23,17 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Trivy image pin in the image scan report",
+      "managerFilePatterns": [
+        ".github/workflows/harbor-scan-report.yml"
+      ],
+      "matchStrings": [
+        "TRIVY_IMAGE: (?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "TrueNAS api_client commit pin in the NFS updater workflow (not on PyPI, installed from git)",
       "managerFilePatterns": [
         ".github/workflows/nfs-ip-security-list-updater.yml"

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Email report on Harbor's nightly vulnerability scan, for images in use.
+"""Email report on vulnerabilities in the images the cluster runs.
 
 Harbor (harbor.mfaherty.net) rescans everything it caches at 00:00 UTC. This
-reads those results; it starts no scans, so it adds no load to the cluster.
-
-Only images the cluster runs (pods and CronJobs) and pulls through Harbor are
-looked at. An issue is one of:
+reads those results, for the images in use (pods and CronJobs). The images the
+cluster and Harbor need to start are pulled directly instead, so Harbor never
+sees them: Trivy scans those here, on the GitHub runner. Neither part adds load
+to the cluster. An issue is one of:
   - a critical vulnerability that has a fixed version
   - any vulnerability on CISA's known-exploited list, fixed or not
-  - an image with no scan result newer than MAX_SCAN_AGE_DAYS. Harbor 2.16 can
-    lose queued scans, and then skips those images every night without an error.
+  - an image that couldn't be scanned, or whose Harbor result is older than
+    MAX_SCAN_AGE_DAYS. Harbor 2.16 can lose queued scans, and then skips those
+    images every night without an error.
 
 An email is written only when there is an issue that wasn't in an earlier one.
 What was already reported is remembered as keyed hashes in the state file, and
@@ -24,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -39,6 +41,9 @@ MANIFESTS = ", ".join((
     "application/vnd.docker.distribution.manifest.v2+json",
 ))
 MAX_SCAN_AGE_DAYS = 3
+# Third-party code: it gets no secrets, and the workflow blocks containers from
+# the home network. 0.69.4 was a compromised release, so keep the digest.
+TRIVY = os.environ.get("TRIVY_IMAGE", "")
 # A missing scan is reported on the second day it is seen: an image pulled
 # minutes ago hasn't been scanned yet.
 UNSCANNED_GRACE_DAYS = 1
@@ -130,6 +135,60 @@ def check_image(image, now):
     return result
 
 
+def image_name(image):
+    """An image reference without its tag or digest."""
+    return re.sub(r":[^:/]+$", "", image.partition("@")[0])
+
+
+def trivy(cache, *args):
+    return subprocess.run(
+        ["docker", "run", "--rm", "--dns", "1.1.1.1", "--cap-drop", "ALL",
+         "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
+         "-e", "HOME=/tmp", "-v", f"{cache}:/cache", TRIVY, "--quiet", "--cache-dir", "/cache", *args],
+        capture_output=True, text=True, timeout=900)
+
+
+def parse_trivy(report):
+    """Trivy's JSON report -> vulnerabilities in the shape Harbor uses."""
+    return [{"id": v["VulnerabilityID"], "severity": v.get("Severity", "UNKNOWN").capitalize(),
+             "package": v["PkgName"], "version": v.get("InstalledVersion", ""),
+             "fix_version": v.get("FixedVersion", "")}
+            for r in report.get("Results") or [] for v in r.get("Vulnerabilities") or []]
+
+
+def scan_directly(image, cache):
+    tag = image[len(image_name(image)):].lstrip(":@")[:40]
+    result = {"name": image_name(image), "tag": tag, "problem": None, "vulns": []}
+    for attempt in range(2):
+        try:
+            # The databases are shared and read-only here; the scan cache is in
+            # memory, because Trivy locks an on-disk one.
+            done = trivy(cache, "image", "--image-src", "remote", "--platform", "linux/amd64",
+                         "--scanners", "vuln", "--format", "json", "--timeout", "10m",
+                         "--cache-backend", "memory", "--skip-db-update", "--skip-java-db-update", image)
+            if done.returncode == 0:
+                result["vulns"] = parse_trivy(json.loads(done.stdout))
+                return result
+        except (subprocess.TimeoutExpired, json.JSONDecodeError):
+            pass
+        time.sleep(20)
+    result["problem"] = "could not be scanned"
+    return result
+
+
+def scan_all_directly(images):
+    with tempfile.TemporaryDirectory() as cache:
+        for database in ("--download-db-only", "--download-java-db-only"):
+            for attempt in range(3):
+                if trivy(cache, "image", database).returncode == 0:
+                    break
+                time.sleep(20)
+            else:
+                sys.exit(f"Trivy {database} failed")
+        with cf.ThreadPoolExecutor(4) as pool:
+            return list(pool.map(lambda i: scan_directly(i, cache), images))
+
+
 def collect_issues(results, kev):
     """{(image name, issue id): description}, one entry per image and CVE."""
     issues = {}
@@ -180,7 +239,7 @@ def section(title, keys, issues):
     return lines + [""]
 
 
-def render(new, issues, results, in_use, notes):
+def render(new, issues, results, through_harbor, notes):
     new, old = set(new), set(issues) - set(new)
     lines = section("New since the last email", new, issues)
     if old:
@@ -188,7 +247,8 @@ def render(new, issues, results, in_use, notes):
     no_fix = sum(1 for n, i in {(r["name"], v["id"]) for r in results for v in r["vulns"]
                                 if v["severity"] == "Critical"} if (n, i) not in issues)
     lines += ["Coverage", "--------",
-              f"{len(results)} of the {in_use} images the cluster runs come through Harbor and are covered here.",
+              f"All {len(results)} images the cluster runs: {through_harbor} through Harbor, "
+              f"{len(results) - through_harbor} pulled directly and scanned by this job.",
               f"{no_fix} other critical findings have no fixed version yet and are not listed."]
     return "\n".join(lines + notes) + "\n"
 
@@ -216,6 +276,8 @@ def main():
         sys.exit("No running image comes through Harbor; expected some")
     with cf.ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda i: check_image(i, now), through_harbor))
+    direct = sorted(images - set(through_harbor))
+    results += scan_all_directly(direct)
     issues = collect_issues(results, kev)
     try:
         with open(state_file) as f:
@@ -226,8 +288,8 @@ def main():
     with open(state_file, "w") as f:
         json.dump(state, f)
     with open(body_file, "w") as f:
-        f.write(render(new, issues, results, len(images), notes))
-    print(f"{len(results)} images checked, {len(issues)} open issues, {len(new)} new")
+        f.write(render(new, issues, results, len(through_harbor), notes))
+    print(f"{len(results)} images checked ({len(direct)} directly, {sum(bool(r['problem']) for r in results)} without a result), {len(issues)} open issues, {len(new)} new")
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"new={len(new)}\n")
