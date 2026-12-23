@@ -67,10 +67,23 @@ class HarborScanReport(unittest.TestCase):
         self.assertEqual(new, [])
         self.assertEqual(len(h.update_state(state, issues, b"k", DAY + dt.timedelta(10))[1]), 1)
 
+    def test_image_name(self):
+        self.assertEqual(h.image_name("quay.io/a/b:v1"), "quay.io/a/b")
+        self.assertEqual(h.image_name("h:5000/a/b"), "h:5000/a/b")
+        self.assertEqual(h.image_name("a/b:v1@sha256:c"), "a/b")
+
+    def test_parse_trivy(self):
+        report = {"Results": [{"Target": "os"}, {"Vulnerabilities": [
+            {"VulnerabilityID": "c", "Severity": "CRITICAL", "PkgName": "p", "InstalledVersion": "1", "FixedVersion": "2"},
+            {"VulnerabilityID": "n", "Severity": "CRITICAL", "PkgName": "p", "InstalledVersion": "1"}]}]}
+        self.assertEqual(h.parse_trivy({}), [])
+        found = h.collect_issues([result(h.parse_trivy(report))], set())
+        self.assertEqual({i for _, i in found}, {"c"})
+
     def test_render(self):
         r = [result([vuln("c"), vuln("n", fix="")])]
-        text = h.render([("a/b", "c")], h.collect_issues(r, set()), r, 5, [])
-        self.assertIn("1 of the 5 images", text)
+        text = h.render([("a/b", "c")], h.collect_issues(r, set()), r, 1, [])
+        self.assertIn("All 1 images the cluster runs: 1 through Harbor, 0 pulled directly", text)
         self.assertIn("1 other critical", text)
         self.assertNotIn("Also open", text)
 
