@@ -5,13 +5,22 @@ name: Harbor Scan Report
 # are pulled directly, so this job scans those itself, on the GitHub runner.
 # This emails when an image the cluster runs has a
 # new critical vulnerability with a fix, a vulnerability known to be exploited,
-# or no recent scan. See scripts/harbor_scan_report.py. The log shows counts
+# or no recent scan. On Mondays it also emails everything still open, grouped by
+# app. See scripts/harbor_scan_report.py. The log shows counts
 # only, since this repository is public; the details are in the email.
 
 on:
   schedule:
-    - cron: '10 11 * * *'  # daily, long after the scan has finished
+    # Daily, long after the scan has finished. Mondays are separate so that the
+    # overview step can tell which run it is in.
+    - cron: '10 11 * * 0,2-6'
+    - cron: '10 11 * * 1'
   workflow_dispatch:
+    inputs:
+      overview:
+        description: Also email the weekly overview of everything open
+        type: boolean
+        default: false
 
 concurrency:
   group: harbor-scan-report
@@ -83,7 +92,7 @@ jobs:
         id: report
         env:
           STATE_KEY: ${{ env.KUBECONFIG_B64 }}
-        run: python3 scripts/harbor_scan_report.py harbor-scan-state.json "$RUNNER_TEMP/report.txt"
+        run: python3 scripts/harbor_scan_report.py harbor-scan-state.json "$RUNNER_TEMP/report.txt" "$RUNNER_TEMP/overview.txt"
 
       - name: Email new issues
         if: steps.report.outputs.new != '0'
@@ -104,6 +113,19 @@ jobs:
         with:
           path: harbor-scan-state.json
           key: harbor-scan-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Email the weekly overview
+        if: github.event.schedule == '10 11 * * 1' || inputs.overview
+        uses: dawidd6/action-send-mail@27bf7a883db6de205849f760badd38a1a3ce0dd0  # v24
+        with:
+          server_address: ${{ env.SMTP_SERVER }}
+          server_port: ${{ env.SMTP_PORT }}
+          username: ${{ env.SMTP_USERNAME }}
+          password: ${{ env.SMTP_PASSWORD }}
+          subject: "Weekly image scan overview: ${{ steps.report.outputs.open }} open"
+          body: file://${{ runner.temp }}/overview.txt
+          to: ${{ env.EMAIL_TO }}
+          from: ${{ env.EMAIL_FROM }}
 
       - name: Email if the check itself failed
         if: failure() && env.SMTP_SERVER != ''

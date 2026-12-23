@@ -38,6 +38,39 @@ class HarborScanReport(unittest.TestCase):
         self.assertEqual({i for _, i in found}, {"fixable", "kev"})
         self.assertIn("EXPLOITED", found["a/b", "kev"])
 
+    def test_images_in_use(self):
+        spec = {"containers": [{"image": "a:1"}]}
+        pods = [{"metadata": {"namespace": n}, "spec": s} for n, s in (
+            ("x", spec), ("y", {**spec, "initContainers": [{"image": "b:1"}]}))]
+        cron = {"metadata": {"namespace": "z"}, "spec": {"jobTemplate": {"spec": {"template": {"spec": spec}}}}}
+        self.assertEqual(h.images_in_use(pods, [cron]), {"a:1": {"x", "y", "z"}, "b:1": {"y"}})
+
+    def test_overview(self):
+        def image(name, app, *vulns, problem=None):
+            return {**result(vulns, problem), "name": name, "apps": {app}}
+        r = [image("one", "big", vuln("c1"), vuln("c2"), vuln("nofix", fix="")),
+             image("two", "big", vuln("c1"), vuln("c2")),
+             image("three", "small", vuln("kev", "High", "")),
+             image("four", "lost", problem="never scanned")]
+        text = h.render_overview(h.collect_issues(r, {"kev"}), r, {"kev"}, 4, ["a note"])
+        self.assertIn("6 open issues", text)
+        # The same outdated package in two images is one entry.
+        self.assertIn("big (2)\n  - p 1, fixed in 2\n      c1, c2\n      in one:1\n      in two:1\n", text)
+        self.assertEqual(text.count("p 1, fixed in 2"), 1)
+        # Exploited first, on its own and in the list of apps.
+        self.assertLess(text.index("Known to be exploited"), text.index("By app"))
+        self.assertLess(text.index("small (1)"), text.index("big (2)"))
+        self.assertIn("p 1, no fix yet", text)
+        self.assertIn("never scanned", text)
+        self.assertIn("1 other critical", text)
+        self.assertIn("a note", text)
+
+    def test_overview_with_nothing_open(self):
+        text = h.render_overview({}, [{**result(), "apps": {"x"}}], set(), 1, [])
+        self.assertIn("0 open issues", text)
+        self.assertNotIn("By app", text)
+        self.assertNotIn("exploited in the wild", text)
+
     def test_scan_problem(self):
         self.assertIsNone(h.scan_problem(scanned(), NOW))
         self.assertIsNotNone(h.scan_problem(None, NOW))
