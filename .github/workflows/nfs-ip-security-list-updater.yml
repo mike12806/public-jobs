@@ -1,5 +1,10 @@
 name: Update TrueNAS NFS Client IPs
 
+# This repo is public, so its logs are too: print counts, never the addresses.
+# GitHub logs each script with its ${{ }} values filled in, so the address list
+# goes between steps in a file. Share settings contain the list as well, so
+# errors don't print them.
+
 on:
   workflow_dispatch:
   schedule:
@@ -94,15 +99,12 @@ jobs:
           EOF
           chmod 600 $HOME/.kube/config
           # Verify kubectl can connect to the cluster
-          kubectl cluster-info
-          if [ $? -ne 0 ]; then
+          if ! kubectl cluster-info > /dev/null; then
             echo "Failed to connect to the cluster"
-            kubectl config view --minify
             exit 1
           fi
 
       - name: Get Kubernetes node IPs and Additional IPs
-        id: node_ips
         run: |
           # Get Kubernetes node IPs
           KUBE_IPS=$(kubectl get nodes -o json | jq -r '.items[].status.addresses[] | select(.type=="InternalIP") | .address' | sort -u)
@@ -173,7 +175,7 @@ jobs:
             IP_COUNT=$(echo "$ALL_IPS" | tr ',' '\n' | grep -c .)
           fi
           echo "Combined IP count: $IP_COUNT"
-          echo "ips=$ALL_IPS" >> $GITHUB_OUTPUT
+          echo "$ALL_IPS" > "$RUNNER_TEMP/nfs_client_ips"
 
       - name: Prefer IPv4 over IPv6
         run: |
@@ -187,6 +189,7 @@ jobs:
           #!/usr/bin/env python3
           """Simple wrapper around truenas_api_client for shell usage"""
           import json
+          import re
           import sys
           import time
           from truenas_api_client import Client
@@ -197,6 +200,10 @@ jobs:
           class AuthError(Exception):
               """Raised for authentication failures - not retried."""
               pass
+
+          def redact(error):
+              """TrueNAS can quote a rejected address, and this log is public."""
+              return re.sub(r"\d+\.\d+\.\d+\.\d+", "<ip>", str(error))
 
           def call_with_retry(uri, api_key, method, params):
               last_error = None
@@ -216,18 +223,18 @@ jobs:
                           try:
                               c.close()
                           except Exception as close_error:
-                              print(f"Ignoring error while closing connection: {close_error}", file=sys.stderr)
+                              print(f"Ignoring error while closing connection: {redact(close_error)}", file=sys.stderr)
                       return result
                   except AuthError:
                       raise  # authentication failures are not retried
                   except Exception as e:
                       last_error = e
                       if attempt < MAX_RETRIES:
-                          print(f"Attempt {attempt}/{MAX_RETRIES} failed: {e}. Retrying in {delay}s...", file=sys.stderr)
+                          print(f"Attempt {attempt}/{MAX_RETRIES} failed: {redact(e)}. Retrying in {delay}s...", file=sys.stderr)
                           time.sleep(delay)
                           delay = min(delay * 2, 60)  # exponential backoff, cap at 60s
                       else:
-                          print(f"All {MAX_RETRIES} attempts failed. Last error: {e}", file=sys.stderr)
+                          print(f"All {MAX_RETRIES} attempts failed. Last error: {redact(e)}", file=sys.stderr)
               raise last_error
 
           if __name__ == "__main__":
@@ -245,7 +252,7 @@ jobs:
                   # Return in JSON-RPC 2.0 format for compatibility with existing bash logic
                   print(json.dumps({"jsonrpc": "2.0", "result": result, "id": 1}))
               except Exception as e:
-                  error = {"error": str(e)}
+                  error = {"error": redact(e)}
                   print(json.dumps(error), file=sys.stderr)
                   sys.exit(1)
           PYEOF
@@ -270,7 +277,6 @@ jobs:
           # Check if response is valid JSON
           if ! echo "$RESPONSE" | jq -e . >/dev/null 2>&1; then
             echo "Error: Invalid JSON response"
-            echo "Full response: $RESPONSE"
             exit 1
           fi
           
@@ -285,7 +291,6 @@ jobs:
           SHARE_IDS=$(echo "$RESPONSE" | jq -r '.result[].id' | paste -sd, -)
           if [[ -z "$SHARE_IDS" ]]; then
             echo "No NFS shares found"
-            echo "Response: $RESPONSE"
             exit 1
           fi
           echo "share_ids=$SHARE_IDS" >> $GITHUB_OUTPUT
@@ -303,7 +308,7 @@ jobs:
           
           # Parse comma-separated lists into arrays
           IFS=',' read -ra IDS <<< "${{ steps.get_share_ids.outputs.share_ids }}"
-          IFS=',' read -ra IPS <<< "${{ steps.node_ips.outputs.ips }}"
+          IFS=',' read -ra IPS < "$RUNNER_TEMP/nfs_client_ips"
 
           for ID in "${IDS[@]}"; do
             # Skip empty IDs
@@ -318,7 +323,6 @@ jobs:
             # Validate the share configuration
             if ! echo "$SHARE_RESPONSE" | jq -e . >/dev/null 2>&1; then
               echo "Error: Invalid JSON response for share $ID"
-              echo "Response: $SHARE_RESPONSE"
               exit 1
             fi
             
@@ -336,7 +340,6 @@ jobs:
             PATHS=$(echo "$SHARE_CONFIG" | jq -r 'if has("paths") then .paths[] else .path end')
             if [[ -z "$PATHS" ]]; then
               echo "Error: No path found in share configuration for ID $ID"
-              echo "Config: $SHARE_CONFIG"
               exit 1
             fi
             
@@ -374,7 +377,6 @@ jobs:
             # Validate response
             if ! echo "$UPDATE_RESPONSE" | jq -e . >/dev/null 2>&1; then
               echo "Error: Invalid JSON response updating share $ID"
-              echo "Response: $UPDATE_RESPONSE"
               exit 1
             fi
             
