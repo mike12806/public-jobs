@@ -3,16 +3,18 @@ name: Vault cluster
 # Runs gh_hdc's ansible/playbooks/playbook_vault_cluster.yaml: creates the
 # Vault LXCs on Proxmox (DHCP, local-lvm, start on boot, tagged
 # ansible-provisioned, PBS backup jobs like the seed's), then installs Vault,
-# migrates the seed (vault-1, 192.168.1.177) from file storage to Raft, joins
+# migrates the seed (vault-1) from file storage to Raft, joins
 # the new nodes and sets up auto-unseal. See the playbooks' headers.
 #
 # Manual only, and a dry run (--check) unless "apply" is ticked. Migrating
 # the seed stops Vault for about a minute, so it also needs "migrate_seed".
-# The run summary lists each new node's IP and MAC to reserve in the router.
+# New nodes need their addresses reserved in the router: find them in Proxmox
+# or the UniFi client list by name (vault-N).
 #
 # This repo is public, so its logs are too. The playbooks read the unseal
 # key shares and Cloudflare credentials from the seed and keep them, and the
-# Proxmox tokens, out of the output (no_log); no --diff.
+# Proxmox tokens, out of the output (no_log); no --diff. The run step also
+# replaces addresses, versions and the unseal threshold in what it prints.
 
 on:
   workflow_dispatch:
@@ -146,6 +148,17 @@ jobs:
           MIGRATE_SEED: ${{ inputs.migrate_seed }}
         run: |
           set -o pipefail
+          # In order: MACs, emails, IPs, versions, then the unseal threshold (the
+          # last rule is for when Ansible wraps the line before the number).
+          hide=(
+            -e 's/([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/<mac>/g'
+            -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/<email>/g'
+            -e 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
+            -e 's/[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?/<version>/g'
+            -e 's/[0-9]+ key shares/<n> key shares/g'
+            -e 's/threshold( of)? [0-9]+/threshold\1 <n>/g'
+            -e 's/^( +(of )?)[0-9]+\. Nodes get/\1<n>. Nodes get/'
+          )
           mode=(--check)
           if [ "$APPLY" = "true" ]; then
             mode=(-e "vault_migrate_seed=${MIGRATE_SEED}")
@@ -159,23 +172,9 @@ jobs:
             --private-key=/tmp/mike_ssh_key \
             "${mode[@]}" \
             --extra-vars "ansible_ssh_pass=${ANSIBLE_SSH_PASS} ansible_ssh_common_args='-o StrictHostKeyChecking=no'" \
-            | tee "$RUNNER_TEMP/vault.log"
-
-      - name: Summarize addresses to reserve
-        if: always()
-        run: |
-          {
-            echo "### Vault nodes: reserve these in the router"
-            echo
-            echo '| Node | IP, MAC (host/VMID) |'
-            echo '|---|---|'
-            # Matches the playbook's "Reserve these addresses" lines in either
-            # result format (JSON or YAML).
-            grep -oE 'vault-[0-9]+: [0-9.]+, MAC [0-9A-Fa-f:?]+ \([^)]*\)' "$RUNNER_TEMP/vault.log" \
-              | sed -E 's/^(vault-[0-9]+): (.*)$/| \1 | \2 |/' | sort -u
-          } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+            2>&1 | sed -u -E "${hide[@]}"
 
       - name: Cleanup Temporary Files
         if: always()
         run: |
-          rm -f /tmp/mike_ssh_key "$RUNNER_TEMP/vault.log"
+          rm -f /tmp/mike_ssh_key
