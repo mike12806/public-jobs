@@ -15,6 +15,9 @@ to the cluster. An issue is one of:
 An email is written only when there is an issue that wasn't in an earlier one.
 What was already reported is remembered as keyed hashes in the state file, and
 nothing but counts is printed, because public-jobs' logs and caches are public.
+
+It also writes an overview of everything open, grouped by app (namespace), which
+the workflow emails once a week.
 """
 import concurrent.futures as cf
 import datetime as dt
@@ -73,9 +76,14 @@ def parse_image(image):
 
 
 def images_in_use(pods, cronjobs):
-    specs = [p["spec"] for p in pods]
-    specs += [c["spec"]["jobTemplate"]["spec"]["template"]["spec"] for c in cronjobs]
-    return {c["image"] for s in specs for c in (s.get("initContainers") or []) + s["containers"]}
+    """{image: namespaces that run it}"""
+    specs = [(p["metadata"]["namespace"], p["spec"]) for p in pods]
+    specs += [(c["metadata"]["namespace"], c["spec"]["jobTemplate"]["spec"]["template"]["spec"]) for c in cronjobs]
+    images = {}
+    for namespace, spec in specs:
+        for container in (spec.get("initContainers") or []) + spec["containers"]:
+            images.setdefault(container["image"], set()).add(namespace)
+    return images
 
 
 def artifact_url(project, repo, ref):
@@ -189,21 +197,29 @@ def scan_all_directly(images):
             return list(pool.map(lambda i: scan_directly(i, cache), images))
 
 
+def open_vulns(results, kev):
+    """(result, vulnerability) for everything worth reporting, one per image and CVE."""
+    seen = set()
+    for r in results:
+        for v in r["vulns"]:
+            if v["id"] not in kev and not (v["severity"] == "Critical" and v.get("fix_version")):
+                continue
+            if (r["name"], v["id"]) not in seen:
+                seen.add((r["name"], v["id"]))
+                yield r, v
+
+
+def where(v):
+    fix = v.get("fix_version")
+    return f"{v['package']} {v['version']}, " + (f"fixed in {fix}" if fix else "no fix yet")
+
+
 def collect_issues(results, kev):
     """{(image name, issue id): description}, one entry per image and CVE."""
-    issues = {}
-    for r in results:
-        if r["problem"]:
-            issues[r["name"], "unscanned"] = f"{r['tag']}: {r['problem']}"
-        for v in r["vulns"]:
-            fix, exploited = v.get("fix_version") or "", v["id"] in kev
-            if not exploited and not (v["severity"] == "Critical" and fix):
-                continue
-            text = f"{v['id']} ({v['severity'].lower()}) in {v['package']} {v['version']}, "
-            text += f"fixed in {fix}" if fix else "no fix yet"
-            if exploited:
-                text = "EXPLOITED IN THE WILD: " + text
-            issues.setdefault((r["name"], v["id"]), text)
+    issues = {(r["name"], "unscanned"): f"{r['tag']}: {r['problem']}" for r in results if r["problem"]}
+    for r, v in open_vulns(results, kev):
+        text = f"{v['id']} ({v['severity'].lower()}) in {where(v)}"
+        issues[r["name"], v["id"]] = ("EXPLOITED IN THE WILD: " if v["id"] in kev else "") + text
     return issues
 
 
@@ -239,18 +255,59 @@ def section(title, keys, issues):
     return lines + [""]
 
 
+def coverage(issues, results, through_harbor):
+    no_fix = sum(1 for n, i in {(r["name"], v["id"]) for r in results for v in r["vulns"]
+                                if v["severity"] == "Critical"} if (n, i) not in issues)
+    return ["Coverage", "--------",
+            f"All {len(results)} images the cluster runs: {through_harbor} through Harbor, "
+            f"{len(results) - through_harbor} pulled directly and scanned by this job.",
+            f"{no_fix} other critical findings have no fixed version yet and are not listed."]
+
+
+def render_overview(issues, results, kev, through_harbor, notes):
+    """Everything open, by app. A package that is outdated in several of an
+    app's images is one entry, because one update usually fixes them all."""
+    apps, exploited = {}, {}
+    for r, v in open_vulns(results, kev):
+        app = ", ".join(sorted(r["apps"]))
+        for group in [apps] + [exploited] * (v["id"] in kev):
+            cves, images = group.setdefault(app, {}).setdefault(where(v), (set(), set()))
+            cves.add(v["id"])
+            images.add(f"{r['name']}:{r['tag']}")
+
+    def entries(packages):
+        lines = []
+        for package, (cves, images) in sorted(packages.items(), key=lambda p: (-len(p[1][0]), p[0])):
+            lines += [f"  - {package}", f"      {', '.join(sorted(cves))}"]
+            lines += [f"      in {image}" for image in sorted(images)]
+        return lines
+
+    lines = [f"{len(issues)} open issues in the images the cluster runs: criticals with a fix, "
+             "anything known to be exploited, and images without a recent scan.", ""]
+    if exploited:
+        lines += ["Known to be exploited in the wild", "---------------------------------"]
+        for app in sorted(exploited):
+            lines += ["", app] + entries(exploited[app])
+        lines.append("")
+    unscanned = [key for key in issues if key[1] == "unscanned"]
+    if unscanned:
+        lines += section("No recent scan", unscanned, issues)
+    if apps:
+        lines += ["By app", "------"]
+        # Apps with something exploited first, then the most vulnerabilities.
+        for app in sorted(apps, key=lambda a: (a not in exploited, -len(set().union(*(c for c, _ in apps[a].values()))), a)):
+            count = len(set().union(*(cves for cves, _ in apps[app].values())))
+            lines += ["", f"{app} ({count})"] + entries(apps[app])
+        lines.append("")
+    return "\n".join(lines + coverage(issues, results, through_harbor) + notes) + "\n"
+
+
 def render(new, issues, results, through_harbor, notes):
     new, old = set(new), set(issues) - set(new)
     lines = section("New since the last email", new, issues)
     if old:
         lines += section("Also open", old, issues)
-    no_fix = sum(1 for n, i in {(r["name"], v["id"]) for r in results for v in r["vulns"]
-                                if v["severity"] == "Critical"} if (n, i) not in issues)
-    lines += ["Coverage", "--------",
-              f"All {len(results)} images the cluster runs: {through_harbor} through Harbor, "
-              f"{len(results) - through_harbor} pulled directly and scanned by this job.",
-              f"{no_fix} other critical findings have no fixed version yet and are not listed."]
-    return "\n".join(lines + notes) + "\n"
+    return "\n".join(lines + coverage(issues, results, through_harbor) + notes) + "\n"
 
 
 def kubectl(kind):
@@ -258,7 +315,7 @@ def kubectl(kind):
 
 
 def main():
-    state_file, body_file = sys.argv[1:3]
+    state_file, body_file, overview_file = sys.argv[1:4]
     key = os.environ["STATE_KEY"].encode()
     if not key:
         sys.exit("STATE_KEY is empty")
@@ -276,8 +333,10 @@ def main():
         sys.exit("No running image comes through Harbor; expected some")
     with cf.ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda i: check_image(i, now), through_harbor))
-    direct = sorted(images - set(through_harbor))
+    direct = sorted(set(images) - set(through_harbor))
     results += scan_all_directly(direct)
+    for image, result in zip(through_harbor + direct, results):
+        result["apps"] = images[image]
     issues = collect_issues(results, kev)
     try:
         with open(state_file) as f:
@@ -289,10 +348,12 @@ def main():
         json.dump(state, f)
     with open(body_file, "w") as f:
         f.write(render(new, issues, results, len(through_harbor), notes))
+    with open(overview_file, "w") as f:
+        f.write(render_overview(issues, results, kev, len(through_harbor), notes))
     print(f"{len(results)} images checked ({len(direct)} directly, {sum(bool(r['problem']) for r in results)} without a result), {len(issues)} open issues, {len(new)} new")
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"new={len(new)}\n")
+            f.write(f"new={len(new)}\nopen={len(issues)}\n")
 
 
 if __name__ == "__main__":
